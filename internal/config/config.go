@@ -25,6 +25,11 @@ type Config struct {
 	PushHTTPURL           string
 	PushRequestTimeout    time.Duration
 
+	GRPCAddr, PushGRPCAddr                                                  string
+	Brokers                                                                 []string
+	TripEventsTopic, TripCommandsTopic, TripCommandsDLQTopic, ConsumerGroup string
+	BrokerTimeout                                                           time.Duration
+
 	HTTPAddr        string
 	LogLevel        string
 	ShutdownTimeout time.Duration
@@ -119,6 +124,10 @@ func Load() (Config, error) {
 		}
 
 		*setting.destination = value
+	}
+
+	if err := loadMessaging(&cfg); err != nil {
+		return cfg, err
 	}
 
 	if err := loadPositions(&cfg); err != nil {
@@ -259,11 +268,15 @@ func loadPositions(cfg *Config) error {
 		*setting.destination = number
 	}
 
+	if cfg.PushGRPCAddr != "" {
+		return nil
+	}
+
 	cfg.PushHTTPURL = os.Getenv("PUSH_HTTP_URL")
 	endpoint, err := url.Parse(cfg.PushHTTPURL)
 
 	if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
-		return fmt.Errorf("PUSH_HTTP_URL is required and must be an http(s) URL without credentials, query or fragment")
+		return fmt.Errorf("PUSH_GRPC_ADDR is required unless PUSH_HTTP_URL is an http(s) URL without credentials, query or fragment")
 	}
 
 	return nil

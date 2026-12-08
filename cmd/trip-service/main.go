@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
+
+	"google.golang.org/grpc"
 
 	"github.com/freyliee/template/internal/config"
 	"github.com/freyliee/template/internal/container"
@@ -34,16 +37,25 @@ func run() error {
 		return fmt.Errorf("initialize application: %w", err)
 	}
 
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.GRPCAddr)
+	if err != nil {
+		return errors.Join(fmt.Errorf("listen gRPC: %w", err), app.Close(ctx))
+	}
 	app.Start(ctx)
 
 	signalCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	failures := make(chan error, 1)
+	failures := make(chan error, 2)
 
 	go func() {
 		app.Logger.InfoContext(ctx, "service started", "address", cfg.HTTPAddr)
 		failures <- app.Server.ListenAndServe()
+	}()
+
+	go func() {
+		app.Logger.InfoContext(ctx, "gRPC service started", "address", cfg.GRPCAddr)
+		failures <- app.GRPC.Serve(listener)
 	}()
 
 	var result error
@@ -52,7 +64,7 @@ func run() error {
 	case <-signalCtx.Done():
 		stop()
 	case err := <-failures:
-		if !errors.Is(err, http.ErrServerClosed) {
+		if !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, grpc.ErrServerStopped) {
 			result = err
 		}
 	}
@@ -65,8 +77,22 @@ func run() error {
 
 	app.Logger.InfoContext(ctx, "service stopping")
 
+	app.GRPCHealth.Shutdown()
+	grpcDone := make(chan struct{})
+	go func() {
+		defer close(grpcDone)
+		app.GRPC.GracefulStop()
+	}()
+
 	if err := app.Server.Shutdown(shutdownCtx); err != nil {
 		result = errors.Join(result, err, app.Server.Close())
+	}
+
+	select {
+	case <-grpcDone:
+	case <-shutdownCtx.Done():
+		app.GRPC.Stop()
+		result = errors.Join(result, shutdownCtx.Err())
 	}
 
 	result = errors.Join(result, app.Close(shutdownCtx))
