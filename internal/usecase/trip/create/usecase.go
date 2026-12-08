@@ -24,12 +24,43 @@ func New(repository tripRepository, tx txManager, clock clock, observer observer
 }
 
 func (u *Usecase) Execute(ctx context.Context, input model.CreateTripInput) (trip.Trip, error) {
-	entity, err := trip.New(uuid.New(), input, u.clock.Now())
-	if err != nil {
-		return trip.Trip{}, err
+	entity, _, err := u.execute(ctx, input, uuid.Nil, nil)
+	return entity, err
+}
+
+type commandRepository interface {
+	RegisterCommand(ctx context.Context, commandID, tripID uuid.UUID) (bool, error)
+}
+
+func (u *Usecase) ExecuteCommand(ctx context.Context, input model.CreateTripInput, commandID uuid.UUID, commands commandRepository) (bool, error) {
+	if commandID == uuid.Nil {
+		return false, &trip.ValidationError{Field: "command_id", Message: "must be a non-zero UUID"}
 	}
 
+	_, duplicate, err := u.execute(ctx, input, commandID, commands)
+
+	return duplicate, err
+}
+
+func (u *Usecase) execute(ctx context.Context, input model.CreateTripInput, commandID uuid.UUID, commands commandRepository) (trip.Trip, bool, error) {
+	entity, err := trip.New(uuid.New(), input, u.clock.Now())
+	if err != nil {
+		return trip.Trip{}, false, err
+	}
+
+	var duplicate bool
 	err = u.tx.Do(ctx, func(ctx context.Context) error {
+		if commands != nil {
+			inserted, err := commands.RegisterCommand(ctx, commandID, entity.ID)
+			if err != nil {
+				return err
+			}
+			if !inserted {
+				duplicate = true
+				return nil
+			}
+		}
+
 		if err := u.repository.CreateTrip(ctx, entity); err != nil {
 			return fmt.Errorf("save trip: %w", err)
 		}
@@ -37,11 +68,15 @@ func (u *Usecase) Execute(ctx context.Context, input model.CreateTripInput) (tri
 		return u.repository.AddStatusHistory(ctx, entity.ID, nil, trip.StatusActive, "trip created")
 	})
 	if err != nil {
-		return trip.Trip{}, fmt.Errorf("create trip: %w", err)
+		return trip.Trip{}, false, fmt.Errorf("create trip: %w", err)
+	}
+
+	if duplicate {
+		return trip.Trip{}, true, nil
 	}
 
 	u.observer.TripCreated(ctx)
 	u.logger.InfoContext(ctx, "trip created", "trip_id", entity.ID)
 
-	return entity, nil
+	return entity, false, nil
 }
