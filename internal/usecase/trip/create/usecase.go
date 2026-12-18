@@ -2,6 +2,7 @@ package create
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -13,36 +14,37 @@ import (
 
 type Usecase struct {
 	repository tripRepository
+	commands   commandRepository
 	tx         txManager
 	clock      clock
 	observer   observer
 	logger     *slog.Logger
 }
 
-func New(repository tripRepository, tx txManager, clock clock, observer observer, logger *slog.Logger) *Usecase {
-	return &Usecase{repository: repository, tx: tx, clock: clock, observer: observer, logger: logger}
+func New(repository tripRepository, commands commandRepository, tx txManager, clock clock, observer observer, logger *slog.Logger) *Usecase {
+	return &Usecase{repository: repository, commands: commands, tx: tx, clock: clock, observer: observer, logger: logger}
 }
 
 func (u *Usecase) Execute(ctx context.Context, input model.CreateTripInput) (trip.Trip, error) {
-	entity, _, err := u.execute(ctx, input, uuid.Nil, nil)
+	entity, _, err := u.execute(ctx, input, uuid.Nil)
 	return entity, err
 }
 
-type commandRepository interface {
-	RegisterCommand(ctx context.Context, commandID, tripID uuid.UUID) (bool, error)
-}
-
-func (u *Usecase) ExecuteCommand(ctx context.Context, input model.CreateTripInput, commandID uuid.UUID, commands commandRepository) (bool, error) {
+func (u *Usecase) ExecuteCommand(ctx context.Context, input model.CreateTripInput, commandID uuid.UUID) (bool, error) {
 	if commandID == uuid.Nil {
 		return false, &trip.ValidationError{Field: "command_id", Message: "must be a non-zero UUID"}
 	}
 
-	_, duplicate, err := u.execute(ctx, input, commandID, commands)
+	if u.commands == nil {
+		return false, errors.New("command repository is required")
+	}
+
+	_, duplicate, err := u.execute(ctx, input, commandID)
 
 	return duplicate, err
 }
 
-func (u *Usecase) execute(ctx context.Context, input model.CreateTripInput, commandID uuid.UUID, commands commandRepository) (trip.Trip, bool, error) {
+func (u *Usecase) execute(ctx context.Context, input model.CreateTripInput, commandID uuid.UUID) (trip.Trip, bool, error) {
 	entity, err := trip.New(uuid.New(), input, u.clock.Now())
 	if err != nil {
 		return trip.Trip{}, false, err
@@ -50,8 +52,8 @@ func (u *Usecase) execute(ctx context.Context, input model.CreateTripInput, comm
 
 	var duplicate bool
 	err = u.tx.Do(ctx, func(ctx context.Context) error {
-		if commands != nil {
-			inserted, err := commands.RegisterCommand(ctx, commandID, entity.ID)
+		if commandID != uuid.Nil {
+			inserted, err := u.commands.RegisterCommand(ctx, commandID, entity.ID)
 			if err != nil {
 				return err
 			}

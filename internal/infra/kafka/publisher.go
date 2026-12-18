@@ -19,14 +19,14 @@ import (
 const completedType = "trip.completed"
 
 type Publisher struct {
-	client   *kgo.Client
+	client   recordProducer
 	tel      *telemetry.Telemetry
 	timeout  time.Duration
 	duration metric.Float64Histogram
 	events   metric.Int64Counter
 }
 
-func NewPublisher(client *kgo.Client, tel *telemetry.Telemetry, timeout time.Duration) (*Publisher, error) {
+func NewPublisher(client recordProducer, tel *telemetry.Telemetry, timeout time.Duration) (*Publisher, error) {
 	meter := tel.Metrics.Meter("tripgo.messaging")
 	duration, err := meter.Float64Histogram("messaging.publish.duration", metric.WithUnit("s"))
 	if err != nil {
@@ -41,15 +41,42 @@ func NewPublisher(client *kgo.Client, tel *telemetry.Telemetry, timeout time.Dur
 }
 
 func (p *Publisher) Publish(ctx context.Context, record *kgo.Record) error {
+	var delivery <-chan error
+
+	return p.publishAndWait(ctx, record, &delivery)
+}
+
+func (p *Publisher) publishAndWait(ctx context.Context, record *kgo.Record, delivery *<-chan error) error {
 	destination := attribute.String("messaging.destination.name", record.Topic)
 
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 
 	started := time.Now()
-	err := p.client.ProduceSync(ctx, record).FirstErr()
-	p.duration.Record(ctx, time.Since(started).Seconds(), metric.WithAttributes(destination))
-	return err
+	defer func() {
+		p.duration.Record(ctx, time.Since(started).Seconds(), metric.WithAttributes(destination))
+	}()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if *delivery == nil {
+		result := make(chan error, 1)
+		attempt := *record
+		p.client.TryProduce(ctx, &attempt, func(_ *kgo.Record, err error) {
+			result <- err
+		})
+		*delivery = result
+	}
+
+	select {
+	case err := <-*delivery:
+		*delivery = nil
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 type completedEvent struct {
@@ -86,7 +113,6 @@ func completedRecord(topic string, entity trip.Trip, now time.Time) (*kgo.Record
 }
 
 func (p *Publisher) TripCompleted(ctx context.Context, entity trip.Trip, topic string, logger *slog.Logger) {
-	ctx = context.WithoutCancel(ctx)
 	record, err := completedRecord(topic, entity, time.Now())
 	if err == nil {
 		err = p.Publish(ctx, record)

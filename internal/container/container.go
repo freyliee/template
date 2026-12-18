@@ -185,13 +185,11 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 	clock := clock.Clock{}
 	saveCase := savepositioncase.New(repo, tx, clock, app.positions, positionMetrics)
 	listCase := listpositionscase.New(repo)
-	createCase := createcase.New(repo, tx, clock, business, logger)
+	createCase := createcase.New(repo, repo, tx, clock, business, logger)
 	getCase := getcase.New(repo)
 	finishCase := finishcase.New(repo, tx, clock, business, logger)
 
-	publisher, err := app.messaging(cfg, func(ctx context.Context, data trip.Data, id uuid.UUID) (bool, error) {
-		return createCase.ExecuteCommand(ctx, data, id, repo)
-	})
+	publisher, err := app.messaging(cfg, createCase.ExecuteCommand)
 	if err != nil {
 		return nil, err
 	}
@@ -346,7 +344,7 @@ func (a *App) messaging(cfg config.Config, execute kafka.ExecuteCommand) (*kafka
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka consumer: %w", err)
 	}
-	a.consumer, err = kafka.NewConsumer(a.consumerClient, publisher, execute, a.Logger, cfg.ConsumerGroup, cfg.TripCommandsTopic, cfg.TripCommandsDLQTopic)
+	a.consumer, err = kafka.NewConsumer(a.consumerClient, publisher, execute, a.Logger, cfg.ConsumerGroup, cfg.TripCommandsTopic, cfg.TripCommandsDLQTopic, cfg.ExportTimeout)
 	if err != nil {
 		return nil, err
 	}
