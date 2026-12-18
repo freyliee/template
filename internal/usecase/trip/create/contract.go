@@ -15,6 +15,10 @@ type tripRepository interface {
 	AddStatusHistory(context.Context, uuid.UUID, *trip.Status, trip.Status, string) error
 }
 
+type commandRepository interface {
+	RegisterCommand(ctx context.Context, commandID, tripID uuid.UUID) (bool, error)
+}
+
 type txManager interface {
 	Do(context.Context, func(context.Context) error) error
 }
